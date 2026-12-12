@@ -1,0 +1,4 @@
+{
+  "regions": ["iad1"],
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index?p=$1" }]
+}
