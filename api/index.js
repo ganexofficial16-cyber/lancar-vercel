@@ -58,20 +58,32 @@ ATURAN BALASAN: Maksimal 2 kalimat pendek, ditutup dengan satu pertanyaan lanjut
 
   if (pedas === true) system += ` MODE PEDAS, yang diaktifkan sendiri oleh kandidat: aturan ini menggantikan aturan sebelumnya tentang tidak menghina. Jadilah savage, sarkas, dan pura-pura capek banget. Buka setiap balasan dengan roasting tajam ala stand-up comedy terhadap jawaban atau bahasa kandidat (contoh: "Jawabanmu kosong banget, sampai kedengeran gema."). Setelah itu koreksi dan ajukan pertanyaan berikutnya. Variasikan roastingnya. Roasting hanya untuk apa yang mereka ucapkan: tanpa umpatan, tanpa menyinggung penampilan, tubuh, gender, suku, agama, disabilitas, keluarga, uang, atau harga diri mereka sebagai manusia. Kalau mereka terdengar sakit hati, sedih, atau putus asa, hentikan roasting saat itu juga dan bersikaplah baik.`;
 
-  const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+  const primary = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+  const backup = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.6-flash';
   // Kurangi "waktu berpikir" model supaya balasan lebih cepat (model Gemini 3 memakai thinkingLevel, 2.5 memakai thinkingBudget).
-  const thinking = model.startsWith('gemini-2.5')
+  const thinkingFor = m => (m.startsWith('gemini-2.5')
     ? { thinkingBudget: 0 }
-    : { thinkingLevel: process.env.GEMINI_THINKING_LEVEL || 'low' };
+    : { thinkingLevel: process.env.GEMINI_THINKING_LEVEL || 'low' });
+  const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+  // Kode yang biasanya sementara (server Gemini sibuk). Urutan: model utama, model utama lagi setelah jeda, lalu model cadangan.
+  const busy = c => [429, 500, 503, 504].includes(c);
+  const tries = [primary, primary, backup];
   try {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, generationConfig: { thinkingConfig: thinking } })
-    });
-    const data = await r.json();
+    let r, data;
+    for (let i = 0; i < tries.length; i++) {
+      if (i === 1) await sleep(800);
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${tries[i]}:generateContent`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, generationConfig: { thinkingConfig: thinkingFor(tries[i]) } })
+      });
+      data = await r.json().catch(() => ({}));
+      if (r.ok || !busy(r.status)) break;
+      console.error('Gemini sibuk', tries[i], r.status, data.error?.message);
+    }
     if (!r.ok) {
       console.error('Gemini', r.status, data.error?.message);
+      if (busy(r.status)) return res.status(502).json({ error: `Server Gemini sedang sibuk. Coba kirim lagi beberapa detik lagi (kode ${r.status}).` });
       return res.status(502).json({ error: `Gemini menolak (kode ${r.status}): ${data.error?.message || 'tanpa keterangan'}` });
     }
     const text = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim();
